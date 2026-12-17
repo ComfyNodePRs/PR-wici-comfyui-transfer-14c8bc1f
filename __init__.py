@@ -4,6 +4,7 @@ import contextlib
 import hmac
 import logging
 import os
+import re
 from pathlib import Path
 
 from aiohttp import web
@@ -46,6 +47,14 @@ def install(server, state):
             await task
 
     server.app.cleanup_ctx.append(lifecycle)
+
+    # Public, operator-assigned routing marker. The pinned SSH tunnel authenticates
+    # the peer. This value never authorizes a download or exposes a pairing secret.
+    marker = os.getenv("WICI_TRANSFER_INSTANCE", "")
+    if re.fullmatch("[a-f0-9]{32}", marker):
+        @server.routes.get("/wici/transfer/instance")
+        async def instance(request):
+            return web.json_response({"instance": marker}, headers={"Cache-Control": "no-store"})
 
     def authorize(request):
         value = request.headers.get("Authorization", "")

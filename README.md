@@ -20,6 +20,8 @@ This development package connects one dedicated ComfyUI instance to one Windows 
 
 ## Delivery and recovery
 
+For Infer's optional device check, set `WICI_TRANSFER_INSTANCE` to a different, stable 32-character lowercase hexadecimal identifier per server. Store the same identifier in the local profile for the paired Box. The read-only `GET /wici/transfer/instance` endpoint returns that public value. Use an independent random identifier, never the receiver key. A pinned SSH connection remains required.
+
 - The server checks ComfyUI's completed history every two seconds. Indexed transfers survive a receiver outage and a server restart through SQLite. A job removed from history before indexing may be missed. Keep the output file in place until receipt. Each pending record references the original file. Moving or overwriting that file can prevent recovery.
 - The receiver downloads to a private staging filename in the destination directory. After interruption it requests the remaining byte range. It checks length and SHA-256, publishes the completed file with an NTFS hard link, removes the staging name and then acknowledges. Be aware that full disk, unsupported filenames, and permission failures leave deliveries pending. Output files on the server and pending records currently require operator-managed retention.
 - Stop or restart the task using `Stop-ScheduledTask` or `Start-ScheduledTask` with `-TaskName WiCi-ComfyUI-AutoSave`. To inspect errors, stop the task, wait for the receiver to exit, and run `node .\receiver.cjs` in the transfer directory. Credentials are read from the user profile.
