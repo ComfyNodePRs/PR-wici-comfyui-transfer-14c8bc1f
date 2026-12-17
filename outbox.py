@@ -1,5 +1,7 @@
 """Durable transfer metadata for a single, dedicated ComfyUI instance."""
 import hashlib
+import hmac
+import time
 import logging
 import os
 import sqlite3
@@ -31,6 +33,29 @@ def artifacts(history, all_outputs):
                 yield Path(folder) / name
 
 
+def tag_editor(data, secret):
+    """Called before enqueue. Only the paired proxy can opt a job into delivery."""
+    extra = data.get("extra_data")
+    if not isinstance(extra, dict):
+        return data
+    extra.pop("wici_delivery", None)
+    signature = extra.pop("wici_ticket", None)
+    job = data.get("prompt_id")
+    if isinstance(job, str) and isinstance(signature, str) and signature.isascii():
+        expected = hmac.new(secret.encode(), b"editor:" + job.encode(), "sha256").hexdigest()
+        if hmac.compare_digest(expected, signature):
+            extra["wici_delivery"] = "editor"
+    return data
+
+
+def editor_jobs(histories):
+    for job, history in histories.items():
+        prompt = history.get("prompt", ())
+        if (len(prompt) >= 4 and prompt[1] == job and isinstance(prompt[3], dict)
+                and prompt[3].get("wici_delivery") == "editor"):
+            yield job, history
+
+
 class Outbox:
     def __init__(self, root, db):
         self.root = Path(root).resolve()
@@ -39,6 +64,9 @@ class Outbox:
         with closing(sqlite3.connect(db)) as con:
             con.execute("""CREATE TABLE IF NOT EXISTS pending (
                 id TEXT PRIMARY KEY, path TEXT, size INTEGER, sha256 TEXT)""")
+
+            con.execute("""CREATE TABLE IF NOT EXISTS delivered (
+                id TEXT PRIMARY KEY, path TEXT, sha256 TEXT, expires INTEGER)""")
 
     def source(self, relative):
         if relative.is_absolute() or ".." in relative.parts:
@@ -64,8 +92,9 @@ class Outbox:
                         size = os.fstat(stream.fileno()).st_size
                     key = hashlib.sha256(f"{job}\0{relative}\0{sha}".encode()).hexdigest()
                     with closing(sqlite3.connect(self.db)) as con, con:
-                        con.execute("INSERT OR IGNORE INTO pending VALUES(?,?,?,?)",
-                                    (key, str(relative), size, sha))
+                        con.execute("""INSERT OR IGNORE INTO pending SELECT ?,?,?,?
+                                     WHERE NOT EXISTS (SELECT 1 FROM delivered WHERE id=?)""",
+                                    (key, str(relative), size, sha, key))
                 self.seen.add(job)
             except (OSError, ValueError, sqlite3.Error):
                 logging.exception("WiCi could not index an output, will retry")
@@ -84,4 +113,23 @@ class Outbox:
 
     def acknowledge(self, key, sha):
         with closing(sqlite3.connect(self.db)) as con, con:
+            con.execute("""INSERT OR IGNORE INTO delivered
+                           SELECT id,path,sha256,? FROM pending WHERE id=? AND sha256=?""",
+                        (int(time.time()) + 86400, key, sha))
             return con.execute("DELETE FROM pending WHERE id=? AND sha256=?", (key, sha)).rowcount == 1
+
+    def expire(self, now):
+        # Only delete private, immutable editor artifacts after a verified receipt.
+        with closing(sqlite3.connect(self.db)) as con, con:
+            rows = con.execute("""SELECT id,path,sha256 FROM delivered d WHERE expires<=?
+                              AND NOT EXISTS(SELECT 1 FROM pending p WHERE p.path=d.path)
+                              AND NOT EXISTS(SELECT 1 FROM delivered r WHERE r.path=d.path AND r.expires>?)
+                              LIMIT 64""", (now, now))
+            for key, name, sha in rows.fetchall():
+                path = self.source(Path(name))
+                if name.startswith("wici-client/") and path and not path.is_symlink():
+                    if path.resolve() == path and path.stat().st_nlink == 1:
+                        with path.open("rb") as stream:
+                            if hashlib.file_digest(stream, "sha256").hexdigest() == sha:
+                                path.unlink(missing_ok=True)
+                con.execute("DELETE FROM delivered WHERE id=?", (key,))

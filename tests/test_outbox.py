@@ -51,3 +51,45 @@ class TestDelivery(unittest.TestCase):
         self.q.collect({"job": self.job}, True)
         self.q.collect({"job": self.job}, True)
         self.assertEqual(len(self.q.pending()), 2)
+
+    def test_client_signature_does_not_trust_client_or_bridge_metadata(self):
+        import hmac
+        from outbox import tag_editor, editor_jobs
+        for ticket, expected in [(None, False), ("forged", False),
+                                 (hmac.digest(b"secret", b"editor:other", "sha256").hex(), False),
+                                 (hmac.digest(b"secret", b"editor:job", "sha256").hex(), True)]:
+            data = {"prompt_id": "job", "extra_data": {
+                "wici_delivery": "editor", "wici_ticket": ticket, "client_id": "editor"}}
+            extra = tag_editor(data, "secret")["extra_data"]
+            self.assertNotIn("wici_ticket", extra)
+            self.job["prompt"] = self.job["prompt"][:3] + [extra]
+            self.assertEqual(bool(dict(editor_jobs({"job": self.job}))), expected)
+            self.assertEqual(dict(editor_jobs({"other": self.job})), {})
+
+    def test_cleanup_requires_confirmation_age_ownership_and_unchanged_bytes(self):
+        import time
+        root = self.root / "wici-client" / "unique"
+        root.mkdir(parents=True)
+        self.art["subfolder"] = "wici-client/unique"
+        target = root / self.f.name
+        target.write_bytes(b'editor')
+        self.q.collect({"job": self.job})
+        row, = self.q.pending()
+        future = time.time() + 90000
+        self.q.expire(future)
+        self.assertTrue(target.exists())
+        self.q.acknowledge(row["id"], row["sha256"])
+        Outbox(self.root, self.db).collect({"job": self.job})
+        self.assertEqual(self.q.pending(), [])
+        self.q.expire(time.time())
+        self.assertTrue(target.exists())
+        self.q.expire(future)
+        self.assertFalse(target.exists())
+        self.assertTrue(self.f.exists())
+        target.write_bytes(b"initial")
+        self.q.collect({"other": self.job})
+        row, = self.q.pending()
+        self.q.acknowledge(row["id"], row["sha256"])
+        target.write_bytes(b"changed")
+        self.q.expire(future)
+        self.assertEqual(target.read_bytes(), b"changed")

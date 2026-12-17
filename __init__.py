@@ -5,13 +5,14 @@ import hmac
 import logging
 import os
 import re
+import time
 from pathlib import Path
 
 from aiohttp import web
 import folder_paths
 from nodes import LoadImage, SaveImage
 from server import PromptServer
-from .outbox import Outbox
+from .outbox import Outbox, tag_editor, editor_jobs
 from .uploads import image_path, stored_images, Uploads
 from .upload_api import authorize as authorize_browser, install_uploads
 
@@ -59,8 +60,12 @@ def install(server, state):
     if len(secret) != 64:
         raise ValueError("Invalid WiCi receiver key")
     queue = Outbox(folder_paths.get_output_directory(), state / "outbox.sqlite3")
+    scoped = os.getenv("WICI_SCOPED_DELIVERY") == "1"
+    if scoped:
+        server.add_on_prompt_handler(lambda data: tag_editor(data, secret))
     all_outputs = os.getenv("WICI_TRANSFER_ALL") == "1"
-    install_uploads(server.routes, Uploads(folder_paths.get_input_directory(), state), secret)
+    uploads = Uploads(folder_paths.get_input_directory(), state)
+    install_uploads(server.routes, uploads, secret)
 
     # Prove pairing to the Windows library without sending it a receiver key.
     # Only the public challenge crosses this boundary, never the local graph.
@@ -82,10 +87,17 @@ def install(server, state):
         return web.json_response({"proof": proof}, headers={"Cache-Control": "no-store"})
 
     async def monitor():
+        next_cleanup = 0
         while True:
             try:
                 histories = server.prompt_queue.get_history()
-                await asyncio.to_thread(queue.collect, histories, all_outputs)
+                if scoped:
+                    histories = dict(editor_jobs(histories))
+                await asyncio.to_thread(queue.collect, histories, scoped or all_outputs)
+                if scoped and time.time() >= next_cleanup and not server.prompt_queue.get_tasks_remaining():
+                    await asyncio.to_thread(queue.expire, int(time.time()))
+                    await asyncio.to_thread(uploads.expire, time.time())
+                    next_cleanup = time.time() + 600
             except Exception:
                 logging.exception("WiCi output collector failed")
             await asyncio.sleep(2)
@@ -111,6 +123,14 @@ def install(server, state):
         value = request.headers.get("Authorization", "")
         if not value.isascii() or not hmac.compare_digest(value, "Bearer " + secret):
             raise web.HTTPUnauthorized()
+
+    @server.routes.post("/wici/transfer/retained/{key}")
+    async def retained(request):
+        authorize(request)
+        if not re.fullmatch("[a-f0-9]{64}", request.match_info["key"]):
+            raise web.HTTPBadRequest()
+        await asyncio.to_thread(uploads.retained, request.match_info["key"])
+        return web.Response(status=204)
 
     @server.routes.get("/wici/transfer/pending")
     async def pending(request):

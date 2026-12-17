@@ -105,3 +105,13 @@ class TestImages(unittest.TestCase):
         self.store.begin(meta(sample(), "done.png"))
         self.assertEqual(list(self.store.stage.iterdir()), [])
         self.assertTrue((self.root / image_path(self.root, finished["image"])).is_file())
+
+    def test_eviction_only_after_local_copy_and_inactivity(self):
+        import time
+        a = self.send(sample(), "local.png")
+        b = self.send(sample(), "box-only.png")
+        self.store.retained(a["key"])
+        self.store.expire(time.time() + 6 * 86400)
+        self.assertEqual(len(list(stored_images(self.root))), 2)
+        self.store.expire(time.time() + 8 * 86400)
+        self.assertEqual(list(stored_images(self.root)), [b["image"]])

@@ -96,6 +96,31 @@ class Uploads:
                     file.lstat().st_mtime < cutoff):
                 file.unlink()
 
+    def retained(self, key):
+        if not HEX.fullmatch(key):
+            raise ValueError("Invalid upload ID")
+        with self.lock:
+            (self.stage / (key + ".local")).touch()
+
+    def expire(self, now):
+        # Never evict a Box-only input. Renew leases on every verified re-use.
+        with self.lock:
+            self._cleanup()
+            for receipt in self.stage.glob("*.local"):
+                if not HEX.fullmatch(receipt.stem) or receipt.lstat().st_mtime > now - 7 * 86400:
+                    continue
+                folder = self.folder / receipt.stem
+                if folder.is_dir() and not folder.is_symlink():
+                    for file in folder.iterdir():
+                        if not valid_name(file.name) or file.is_symlink() or not file.is_file():
+                            continue
+                        with file.open("rb") as stream:
+                            hashes = [hashlib.sha256(b).hexdigest() for b in iter(lambda: stream.read(CHUNK), b"")]
+                        meta = {"name": file.name, "size": file.stat().st_size, "hashes": hashes}
+                        if 0 < meta["size"] <= LIMIT and identity(meta) == receipt.stem:
+                            file.unlink()
+                receipt.unlink(missing_ok=True)
+
     def begin(self, meta):
         key = identity(meta)
         with self.lock:
