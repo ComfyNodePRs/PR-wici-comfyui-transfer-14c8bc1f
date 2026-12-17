@@ -9,9 +9,40 @@ from pathlib import Path
 
 from aiohttp import web
 import folder_paths
-from nodes import SaveImage
+from nodes import LoadImage, SaveImage
 from server import PromptServer
 from .outbox import Outbox
+from .uploads import image_path, stored_images, Uploads
+from .upload_api import install_uploads
+
+WEB_DIRECTORY = "./web"
+
+
+class WiCiLoadImage(LoadImage):
+    CATEGORY = "WiCi"
+    DESCRIPTION = "Choose an image on this PC. Reusing an upload requires both the same filename and the same bytes."
+    SEARCH_ALIASES = ["WiCi", "load image", "upload"]
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        items = sorted(stored_images(folder_paths.get_input_directory()))
+        return {"required": {"image": (items or [""],)}}
+
+    @classmethod
+    def VALIDATE_INPUTS(cls, image):
+        try:
+            image_path(folder_paths.get_input_directory(), image)
+        except ValueError as error:
+            return str(error)
+        return True
+
+    @classmethod
+    def IS_CHANGED(cls, image):
+        # The label includes the full filename and content identity.
+        return image
+
+    def load_image(self, image):
+        return super().load_image(image_path(folder_paths.get_input_directory(), image))
 
 
 class WiCiSaveImage(SaveImage):
@@ -19,8 +50,8 @@ class WiCiSaveImage(SaveImage):
     DESCRIPTION = "Save an original image and queue it for the paired Windows receiver."
 
 
-NODE_CLASS_MAPPINGS = {"WiCiSaveImage": WiCiSaveImage}
-NODE_DISPLAY_NAME_MAPPINGS = {"WiCiSaveImage": "WiCi Save to Windows"}
+NODE_CLASS_MAPPINGS = {"WiCiSaveImage": WiCiSaveImage, "WiCiLoadImage": WiCiLoadImage}
+NODE_DISPLAY_NAME_MAPPINGS = {"WiCiSaveImage": "WiCi Save to Windows", "WiCiLoadImage": "WiCi Load Image"}
 
 
 def install(server, state):
@@ -29,6 +60,7 @@ def install(server, state):
         raise ValueError("Invalid WiCi receiver key")
     queue = Outbox(folder_paths.get_output_directory(), state / "outbox.sqlite3")
     all_outputs = os.getenv("WICI_TRANSFER_ALL") == "1"
+    install_uploads(server.routes, Uploads(folder_paths.get_input_directory(), state), secret)
 
     async def monitor():
         while True:
