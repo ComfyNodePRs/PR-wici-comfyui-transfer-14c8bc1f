@@ -1,0 +1,19 @@
+# Run in the interactive Windows account that owns the existing ComfyUI tunnel.
+$ErrorActionPreference = 'Stop'
+$name = 'WiCi-ComfyUI-AutoSave'
+$node = (Get-Command node.exe -CommandType Application).Source
+$script = Join-Path $PSScriptRoot 'receiver.cjs'
+$key = Join-Path $env:LOCALAPPDATA 'WiCi Infer\ComfyTransfer\receiver.key'
+if (!(Test-Path $script) -or !(Test-Path $key)) { throw 'Install the receiver and its pairing key first.' }
+if (Get-ScheduledTask -TaskName $name -ErrorAction SilentlyContinue) { throw 'Task already installed.' }
+if ([int](& $node --version).TrimStart('v').Split('.')[0] -lt 22) { throw 'Node.js 22 or later is required.' }
+
+$sid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+$account = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
+$principal = New-ScheduledTaskPrincipal -UserId $sid -LogonType Interactive -RunLevel Limited
+$trigger = New-ScheduledTaskTrigger -AtLogOn -User $account
+$settings = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero) -RestartCount 30 -RestartInterval (New-TimeSpan -Minutes 1) -StartWhenAvailable
+$command = "& '" + $node.Replace("'", "''") + "' --max-old-space-size=160 '" + $script.Replace("'", "''") + "'; exit `$LASTEXITCODE"
+$action = New-ScheduledTaskAction -Execute "$PSHOME\powershell.exe" -Argument ('-NoProfile -NonInteractive -WindowStyle Hidden -Command "' + $command + '"') -WorkingDirectory $PSScriptRoot
+Register-ScheduledTask -TaskName $name -Principal $principal -Trigger $trigger -Settings $settings -Action $action | Out-Null
+Start-ScheduledTask -TaskName $name

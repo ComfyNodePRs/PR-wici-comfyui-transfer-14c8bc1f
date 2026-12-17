@@ -1,0 +1,82 @@
+"""WiCi Transfer node and a receiver-initiated delivery queue."""
+import asyncio
+import contextlib
+import hmac
+import logging
+import os
+from pathlib import Path
+
+from aiohttp import web
+import folder_paths
+from nodes import SaveImage
+from server import PromptServer
+from .outbox import Outbox
+
+
+class WiCiSaveImage(SaveImage):
+    CATEGORY = "WiCi"
+    DESCRIPTION = "Save an original image and queue it for the paired Windows receiver."
+
+
+NODE_CLASS_MAPPINGS = {"WiCiSaveImage": WiCiSaveImage}
+NODE_DISPLAY_NAME_MAPPINGS = {"WiCiSaveImage": "WiCi Save to Windows"}
+
+
+def install(server, state):
+    secret = (state / "receiver.key").read_text(encoding="ascii").strip()
+    if len(secret) != 64:
+        raise ValueError("Invalid WiCi receiver key")
+    queue = Outbox(folder_paths.get_output_directory(), state / "outbox.sqlite3")
+    all_outputs = os.getenv("WICI_TRANSFER_ALL") == "1"
+
+    async def monitor():
+        while True:
+            try:
+                histories = server.prompt_queue.get_history()
+                await asyncio.to_thread(queue.collect, histories, all_outputs)
+            except Exception:
+                logging.exception("WiCi output collector failed")
+            await asyncio.sleep(2)
+
+    async def lifecycle(app):
+        task = asyncio.create_task(monitor())
+        yield
+        task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await task
+
+    server.app.cleanup_ctx.append(lifecycle)
+
+    def authorize(request):
+        value = request.headers.get("Authorization", "")
+        if not value.isascii() or not hmac.compare_digest(value, "Bearer " + secret):
+            raise web.HTTPUnauthorized()
+
+    @server.routes.get("/wici/transfer/pending")
+    async def pending(request):
+        authorize(request)
+        cursor = request.query.get("after", "0")
+        if not cursor.isascii() or not cursor.isdigit() or len(cursor) > 16:
+            raise web.HTTPBadRequest()
+        return web.json_response(await asyncio.to_thread(queue.pending, int(cursor)),
+                                 headers={"Cache-Control": "no-store"})
+
+    @server.routes.get("/wici/transfer/file/{key}")
+    async def download(request):
+        authorize(request)
+        source = await asyncio.to_thread(queue.file, request.match_info["key"])
+        if not source:
+            raise web.HTTPNotFound()
+        return web.FileResponse(source, headers={"Cache-Control": "no-store"})
+
+    @server.routes.post("/wici/transfer/ack/{key}/{sha}")
+    async def ack(request):
+        authorize(request)
+        ok = await asyncio.to_thread(queue.acknowledge, request.match_info["key"], request.match_info["sha"])
+        return web.Response(status=204 if ok else 409)
+
+
+if os.getenv("WICI_TRANSFER_STATE"):
+    install(PromptServer.instance, Path(os.environ["WICI_TRANSFER_STATE"]))
+else:
+    logging.warning("WiCi Transfer has no receiver configured. Images stay on this server.")
