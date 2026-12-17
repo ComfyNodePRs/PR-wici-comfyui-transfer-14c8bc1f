@@ -102,6 +102,10 @@ async function main() {
   const keyPath = path.join(process.env.LOCALAPPDATA, 'WiCi Infer', 'ComfyTransfer', 'receiver.key');
   const key = (await readFile(keyPath, 'ascii')).trim();
   if (!hex.test(key)) throw Error('Receiver key missing');
+  const {workflowServer, PORT} = require('./workflows.cjs');
+  const files = workflowServer(path.resolve(__dirname, '..', 'workflows'), key);
+  files.on('error', error => console.error('Windows workflow library unavailable', error.code));
+  files.listen(PORT, '127.0.0.1');
   async function request(route, options = {}) {
     const response = await fetch('http://127.0.0.1:8189/wici/transfer' + route, {
       signal: AbortSignal.timeout(10000), ...options, redirect: 'error',

@@ -12,8 +12,9 @@ import folder_paths
 from nodes import LoadImage, SaveImage
 from server import PromptServer
 from .outbox import Outbox
+from .thumbnail import thumbnail
 from .uploads import image_path, stored_images, Uploads
-from .upload_api import install_uploads
+from .upload_api import authorize as authorize_browser, install_uploads
 
 WEB_DIRECTORY = "./web"
 
@@ -62,6 +63,40 @@ def install(server, state):
     all_outputs = os.getenv("WICI_TRANSFER_ALL") == "1"
     install_uploads(server.routes, Uploads(folder_paths.get_input_directory(), state), secret)
 
+    if os.getenv("WICI_LOCAL_WORKFLOWS") == "1":
+        # --disable-api-nodes restricts browser requests to the editor origin.
+        # Opt in only on this paired editor's HTML, never on file previews.
+        async def editor_policy(request, response):
+            if (request.host != "127.0.0.1:8189" or request.path != "/" or
+                    response.content_type != "text/html"):
+                return
+            header = "Content-Security-Policy"
+            default = "connect-src 'self' data:;"
+            policy = response.headers.get(header, "")
+            if default in policy:
+                response.headers[header] = policy.replace(
+                    default, "connect-src 'self' data: http://127.0.0.1:18189/workflows;", 1)
+        server.app.on_response_prepare.append(editor_policy)
+
+    # Prove pairing to the Windows library without sending it a receiver key.
+    # Only the public challenge crosses this boundary, never the local graph.
+    @server.routes.post("/wici/transfer/workflow-proof")
+    async def workflow_proof(request):
+        if os.getenv("WICI_LOCAL_WORKFLOWS") != "1":
+            raise web.HTTPForbidden()
+        authorize_browser(request, secret)
+        if request.content_length != 129 or request.headers.get("Content-Encoding"):
+            raise web.HTTPBadRequest()
+        challenge = await request.read()
+        if not re.fullmatch(b"[a-f0-9]{64}:[a-f0-9]{64}", challenge):
+            raise web.HTTPBadRequest()
+        nonce, signature = challenge.split(b":")
+        expected = hmac.new(secret.encode(), b"wici-local:" + nonce, "sha256").hexdigest()
+        if not hmac.compare_digest(signature, expected.encode()):
+            raise web.HTTPForbidden()
+        proof = hmac.new(secret.encode(), b"wici-workflows:" + nonce, "sha256").hexdigest()
+        return web.json_response({"proof": proof}, headers={"Cache-Control": "no-store"})
+
     async def monitor():
         while True:
             try:
@@ -79,6 +114,24 @@ def install(server, state):
             await task
 
     server.app.cleanup_ctx.append(lifecycle)
+
+    preview_gate = asyncio.Semaphore(1)
+
+    @server.routes.get("/wici/transfer/thumbnail/{job}")
+    async def result_thumbnail(request):
+        job = request.match_info["job"]
+        if not re.fullmatch("[a-f0-9-]{36}", job):
+            raise web.HTTPBadRequest()
+        def images(record):
+            return record["outputs"] if record["status"]["completed"] else {}
+        outputs = server.prompt_queue.get_history(prompt_id=job, map_function=images).get(job)
+        if not outputs:
+            raise web.HTTPNotFound()
+        async with preview_gate:
+            data = await asyncio.to_thread(thumbnail, outputs, queue.source)
+        if data is None:
+            raise web.HTTPNoContent()
+        return web.Response(body=data, content_type="image/webp", headers={"Cache-Control": "no-store"})
 
     # Public, operator-assigned routing marker. The pinned SSH tunnel authenticates
     # the peer. This value never authorizes a download or exposes a pairing secret.

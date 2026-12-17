@@ -1,0 +1,32 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {trackPreview} from "../web/preview.js";
+
+test("coalesces frames and discards duplicate or unrelated task events", () => {
+  const events = new EventTarget(), renders = [];
+  const snapshot = trackPreview(events, state => renders.push(state));
+  const send = (type, detail) => events.dispatchEvent(new CustomEvent(type, {detail}));
+  send("execution_start", {prompt_id: "a"});
+  const blob = new Blob(["frame"]);
+  send("progress", {prompt_id: "a", value: 2, max: 4});
+  send("b_preview_with_metadata", {jobId: "a", blob});
+  send("b_preview", blob);
+  const stale = new Blob(["other"]);
+  send("b_preview_with_metadata", {jobId: "b", blob: stale});
+  send("b_preview", stale);
+  send("execution_success", {prompt_id: "a"});
+  assert.equal(renders.length, 2);
+  assert.equal(snapshot().frame, blob);
+  assert.equal(snapshot().phase, "done");
+  assert.equal(snapshot().step, 2);
+  send("execution_start", {prompt_id: "b"});
+  assert.equal(snapshot().frame, null);
+  send("b_preview", stale);
+  assert.equal(snapshot().frame, null);
+  const legacy = new Blob(["legacy"]);
+  send("b_preview", legacy);
+  assert.equal(snapshot().frame, legacy);
+  send("reconnecting");
+  assert.equal(snapshot().frame, null);
+  assert.equal(snapshot().phase, "disconnected");
+});

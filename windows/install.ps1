@@ -4,7 +4,7 @@ $name = 'WiCi-ComfyUI-AutoSave'
 $node = (Get-Command node.exe -CommandType Application).Source
 $script = Join-Path $PSScriptRoot 'receiver.cjs'
 $key = Join-Path $env:LOCALAPPDATA 'WiCi Infer\ComfyTransfer\receiver.key'
-if (!(Test-Path $script) -or !(Test-Path $key)) { throw 'Install the receiver and its pairing key first.' }
+if (!(Test-Path $script) -or !(Test-Path (Join-Path $PSScriptRoot 'workflows.cjs')) -or !(Test-Path $key)) { throw 'Install the receiver, workflow library and pairing key first.' }
 if (Get-ScheduledTask -TaskName $name -ErrorAction SilentlyContinue) { throw 'Task already installed.' }
 if ([int](& $node --version).TrimStart('v').Split('.')[0] -lt 22) { throw 'Node.js 22 or later is required.' }
 
