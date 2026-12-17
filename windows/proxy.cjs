@@ -24,7 +24,7 @@ async function paired(port, secret) {
   const origin = 'http://' + HOST + ':' + port;
   const response = await fetch(origin + '/wici/transfer/workflow-proof', {
     method: 'POST', redirect: 'error', signal: AbortSignal.timeout(5000),
-    headers: {'X-WiCi-Upload': '1', Origin: origin, 'Sec-Fetch-Site': 'same-origin'},
+    headers: {'X-WiCi-Upload': '1', Authorization: 'Bearer ' + secret, Origin: origin, 'Sec-Fetch-Site': 'same-origin'},
     body: nonce + ':' + mac('wici-local:'),
   });
   if (!response.ok) { await response.body?.cancel(); return false; }
@@ -33,8 +33,8 @@ async function paired(port, secret) {
     timingSafeEqual(Buffer.from(proof), Buffer.from(mac('wici-workflows:')));
 }
 
-function forward(req, res, port) {
-  const upstream = http.request({host: HOST, port, path: req.url, method: req.method, headers: req.headers}, reply => {
+function forward(req, res, port, secret) {
+  const upstream = http.request({host: HOST, port, path: req.url, method: req.method, headers: secret ? {...req.headers, authorization: 'Bearer ' + secret} : req.headers}, reply => {
     res.writeHead(reply.statusCode, reply.headers);
     reply.on('error', () => res.destroy());
     reply.pipe(res);
@@ -48,10 +48,10 @@ function forward(req, res, port) {
   req.pipe(upstream);
 }
 
-function upgrade(req, client, head, port, sessions) {
+function upgrade(req, client, head, port, sessions, secret) {
   if (!allowed(req) || !req.headers.origin || !/^\/(?:api\/)?ws(?:\?|$)/.test(req.url) ||
       req.headers.upgrade?.toLowerCase() !== 'websocket') return client.destroy();
-  const upstream = http.request({host: HOST, port, path: req.url, headers: req.headers, agent: false});
+  const upstream = http.request({host: HOST, port, path: req.url, headers: secret ? {...req.headers, authorization: 'Bearer ' + secret} : req.headers, agent: false});
   client.on('error', () => upstream.destroy());
   client.on('close', () => upstream.destroy());
   upstream.on('error', () => client.destroy());
@@ -100,7 +100,7 @@ function editor(root, secret, port = TUNNEL, client) {
   const sessions = new Set();
   let openingUntil = 0;
   const origin = 'http://' + HOST + ':' + port;
-  const get = route => fetch(origin + route, {redirect:'error',signal:AbortSignal.timeout(10000)});
+  const get = route => fetch(origin + route, {headers: {Authorization:'Bearer '+secret},redirect:'error',signal:AbortSignal.timeout(10000)});
   const server = http.createServer(async (req, res) => {
     const send = (status, value) => {
       res.writeHead(status, {'Content-Type':'application/json', 'Cache-Control':'no-store', 'X-Content-Type-Options':'nosniff'});
@@ -153,7 +153,7 @@ function editor(root, secret, port = TUNNEL, client) {
           await assets.restore(input,data.prompt,client.request);
           stamp(data,secret);
           const r = await fetch(origin+'/prompt',{method:'POST',redirect:'error',
-            headers:{'Content-Type':'application/json'},body:JSON.stringify(data)});
+            headers:{'Content-Type':'application/json',Authorization:'Bearer '+secret},body:JSON.stringify(data)});
           return send(r.status,await r.json());
         }
         if (endpoint === '/upload/image') {
@@ -177,7 +177,7 @@ function editor(root, secret, port = TUNNEL, client) {
         return send(200,state);
       }
       const op = route(req.url, req.method);
-      if (!op) return forward(req, res, port);
+      if (!op) return forward(req, res, port, client && secret);
       if (req.headers['sec-fetch-site'] !== 'same-origin' ||
           (req.method !== 'GET' && !req.headers.origin)) return send(403);
       if (req.headers['content-encoding'] || Number(req.headers['content-length']) > LIMIT) return send(413);
@@ -201,7 +201,7 @@ function editor(root, secret, port = TUNNEL, client) {
       send(status, {error:e.status ? e.message : 'Workflow request failed'});
     }
   });
-  server.on('upgrade', (req, socket, head) => upgrade(req, socket, head, port, sessions));
+  server.on('upgrade', (req, socket, head) => upgrade(req, socket, head, port, sessions, client && secret));
   return server;
 }
 module.exports = {editor, PORT, TUNNEL, paired, stamp};

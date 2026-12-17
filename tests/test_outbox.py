@@ -45,6 +45,21 @@ class TestDelivery(unittest.TestCase):
         self.q.collect({"failed": self.job}, True)
         self.assertEqual(self.q.pending(), [])
 
+    def test_scoped_collector_rejects_foreign_paths_and_links(self):
+        owner = Outbox(self.root, self.db, owner="alice")
+        folder = self.root / "wici-client"
+        for name in ("alice", "bob"):
+            (folder / name).mkdir(parents=True)
+            (folder / name / "result.png").write_bytes(name.encode())
+        (folder / "alice" / "link.png").symlink_to(folder / "bob" / "result.png")
+        self.job["outputs"]["9"]["images"] = [
+            dict(self.art, subfolder="wici-client/bob"),
+            dict(self.art, subfolder="wici-client/alice", filename="link.png"),
+            dict(self.art, subfolder="wici-client/alice"), self.art]
+        owner.collect({"job": self.job}, True)
+        item, = owner.pending()
+        self.assertEqual(owner.file(item["id"]).read_bytes(), b"alice")
+
     def test_batch_and_dedup(self):
         (self.root / "video.mp4").write_bytes(b"sample")
         self.job["outputs"]["9"]["images"].extend([self.art, dict(self.art, filename="video.mp4")])

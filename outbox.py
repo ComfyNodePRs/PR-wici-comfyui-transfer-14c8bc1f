@@ -1,4 +1,4 @@
-"""Durable transfer metadata for a single, dedicated ComfyUI instance."""
+"""Durable transfer metadata for a single paired workspace."""
 import hashlib
 import hmac
 import time
@@ -57,7 +57,8 @@ def editor_jobs(histories):
 
 
 class Outbox:
-    def __init__(self, root, db):
+    def __init__(self, root, db, owner=None):
+        self.owner = owner
         self.root = Path(root).resolve()
         self.db = db
         self.seen = set()
@@ -72,6 +73,8 @@ class Outbox:
         if relative.is_absolute() or ".." in relative.parts:
             return None
         path = self.root / relative
+        if self.owner and (relative.parts[:2] != ("wici-client", self.owner) or path.resolve() != path):
+            return None
         if not path.resolve().is_relative_to(self.root) or not path.is_file():
             return None
         return path
