@@ -1,23 +1,19 @@
 # WiCi Transfer for ComfyUI
 
-This development package connects one dedicated ComfyUI instance to one Windows user over an existing SSH tunnel. The browser uploads the selected image and the Windows receiver pulls finished outputs. The local library listens only on Windows loopback.
+This development package connects one dedicated ComfyUI instance to one Windows user over a pinned SSH tunnel. The Windows receiver runs the loopback editor proxy used by Infer and pulls completed outputs.
 
-## Manage local workflows
+## Use native workflows
 
-Open **WiCi** in the editor sidebar. The library lists editable workflow JSON files in the Windows `workflows` directory alongside `transfer`. It skips API prompts, non-workflow files, nested directories, links and files larger than 16 MiB.
+Open ComfyUI from Infer or visit `http://127.0.0.1:8189/`. Use ComfyUI's **Workflows** sidebar, **Save** (Ctrl+S), **Save As**, rename and delete. The browser's **Export** command still downloads a file. There is no separate WiCi sidebar.
 
-- Search by name and click a workflow to open it. Click **刷新** for files changed outside the editor.
-- **保存到本机** saves the active canvas to Windows. The first save asks for a name. **另存为** creates another file. Save explicitly before closing. ComfyUI's own Save command and Ctrl+S retain their original behavior.
-- **重命名** renames a file. **归档** removes it from the active list. Edits and archives preserve earlier contents under `workflows\.history`. Open an earlier version under **历史版本**, then save it under a different name to restore it. History is retained until the user removes it.
-- Conflicting names and outdated revisions are rejected. Save your changes as a separate file before reopening an externally modified workflow.
+- The proxy handles the editor's `userdata` requests under `workflows/` locally. It stores visual JSON files, subfolders and the native index in the Windows `workflows` directory beside `transfer`. It skips API prompts, `-api.json`, hidden folders, links and files larger than 16 MiB.
+- Changed and deleted workflows are backed up under `workflows\.history`. To restore one, copy the earlier JSON to a new name in `workflows` and refresh the list. The native editor can overwrite changes from another tab. Keep one editor open per workflow and retain backups until you no longer need them.
+- The proxy verifies the Box pairing for each local request. If verification fails, reconnect the Box and retry. Export a JSON copy before closing an unsaved tab during an outage. Failed local writes never fall back to Box storage.
+- Other requests and the WebSocket go to ComfyUI. Running a workflow still sends its execution data and graph metadata to the Box. Graphs reference assets by identifier, so keep the original client files and referenced Box inputs.
 
-Local save operations write the graph to Windows. Running a workflow still sends its execution data to ComfyUI. The JSON references images by identifier, so keep the original client files and any Box inputs used by a workflow.
+## Native previews
 
-## Live previews
-
-Set `--preview-method latent2rgb --preview-size 128` on the Box. Use the default preview setting in the editor. The sidebar shows step progress and the latest frame over the existing WebSocket, coalescing rapid updates and ignoring duplicates. This requires no extra weights. Models without compatible preview support may show only progress.
-
-After completion, the panel requests an in-memory WebP thumbnail of a saved output for that job. The longest side is at most 320 pixels. Inputs, temporary files, unsupported formats and images over 32 megapixels are skipped. Preview frames and thumbnails stay out of the automatic save queue. The receiver downloads original outputs independently.
+Set `--preview-method latent2rgb --preview-size 128` on the Box and leave the editor's preview setting at the default. ComfyUI displays the sampling progress and previews over its normal WebSocket. Models without compatible preview support may show only progress. The Windows receiver saves full-quality outputs independently.
 
 ## Load an image
 
@@ -43,12 +39,15 @@ Browser upload requests use the same-origin loopback editor. Anyone with access 
 
 1. Use Python 3.11+ and a ComfyUI server bound to loopback. Copy all root Python files and the entire `web` folder into `custom_nodes/ComfyUI-WiCi-Transfer`. On an instance using `--disable-all-custom-nodes`, add `--whitelist-custom-nodes ComfyUI-WiCi-Transfer`. Keep other launch options in place. The extension uses ComfyUI's existing aiohttp and Pillow installations.
 2. Set `WICI_TRANSFER_STATE` to a private directory outside ComfyUI's web, input, output, and user directories. Put a unique cryptographically random 32-byte secret encoded as 64 lowercase hexadecimal characters in `receiver.key` there. Deliver the same file over an authenticated private connection to `%LOCALAPPDATA%\WiCi Infer\ComfyTransfer\receiver.key` in the Windows account. Keep both copies private and outside source control. Use a different secret for every pairing.
-3. After the queue drains, restart only ComfyUI. Check that the node appears and requests without a key to `/wici/transfer/pending` return HTTP 401. Forward Windows `127.0.0.1:8189` to this one instance through a pinned, trusted SSH connection. The receiver assumes this endpoint belongs to the dedicated Box. Stop the receiver before repointing the tunnel.
-4. Install Node.js 22+ and copy the files under `windows` into a private directory such as `D:\WiCi\ComfyUI\transfer` on NTFS. Use Windows PowerShell 5.1 as the signed-in user to run `.\install.ps1` from that directory. The installer adds and starts the limited, per-user task `WiCi-ComfyUI-AutoSave`. Its sibling `output` directory stores completed files.
-5. For the local library set `WICI_LOCAL_WORKFLOWS=1` on the Box and restart ComfyUI while idle. Reload the editor at `http://127.0.0.1:8189/`. The Windows task binds the library to `127.0.0.1:18189` only. To upgrade an existing installation, stop the task, replace the files in `transfer` and restart the task.
-6. Run a workflow. Verify the finished file on Windows before removing any original. The receiver does not delete Box files. A Windows acknowledgment removes only the delivery record.
+3. Set `WICI_LOCAL_WORKFLOWS=1` on the Box. After the queue drains, restart only ComfyUI. Check that the node appears and requests without a key to `/wici/transfer/pending` return HTTP 401. Forward Windows `127.0.0.1:28189` to Box `127.0.0.1:8189` using pinned SSH. Reserve Windows port 8189 for the proxy and set the Infer device profile's editor port to 8189. Never open the underlying tunnel port in the browser.
+4. Install Node.js 22+ and copy all files under `windows` into a private directory such as `D:\WiCi\ComfyUI\transfer` on NTFS. Use Windows PowerShell 5.1 as the signed-in user to run `.\install.ps1` from that directory. The installer starts the limited, per-user task `WiCi-ComfyUI-AutoSave`. Its sibling `output` directory stores completed files.
+5. Open the editor, save a copy using Save As and check the Windows directory. Run a workflow. Verify the finished file on Windows before removing any original. A Windows acknowledgment removes only the delivery record.
 
-Use a trusted single-user editor. The local library requires the editor origin and a pairing proof. Both services compute separate HMACs over a random challenge without exposing the receiver key to the browser. Scripts inside the paired editor can access the library. Enabling the integration adds the specific Windows workflow URL to the editor page's default connection policy when external API nodes are disabled.
+Use a trusted single-user editor. The proxy checks the editor host and browser origin and verifies the paired server's HMAC challenge response without exposing the receiver key to the page. Scripts inside the trusted editor can access the library. Keep all listeners on loopback and stop the receiver before changing tunnels.
+
+### Upgrade from the WiCi sidebar
+
+Save open graphs, close the editor and drain both queues. Keep the Windows workflows and history in place. Compare any Box-only workflows and copy those you want to Windows under distinct names. On the Box, replace the package and remove obsolete `web/library.js`, `web/library.css`, `web/preview.js` and `thumbnail.py`. Stop the Windows receiver, change the SSH forward's local port from 8189 to 28189, and restart the tunnel. Replace the files in `transfer` including `proxy.cjs`, restart ComfyUI and start the receiver. Refresh the editor at the original 8189 URL. Port 18189 is no longer used.
 
 ## Delivery and recovery
 
@@ -57,5 +56,5 @@ For Infer's optional device check, set `WICI_TRANSFER_INSTANCE` to a different, 
 - The server checks ComfyUI's completed history every two seconds. Indexed transfers survive a receiver outage and a server restart through SQLite. A job removed from history before indexing may be missed. Keep the output file in place until receipt. Each pending record references the original file. Moving or overwriting that file can prevent recovery.
 - The receiver downloads to a private staging filename in the destination directory. After interruption it requests the remaining byte range. It checks length and SHA-256, publishes the completed file with an NTFS hard link, removes the staging name and then acknowledges. Be aware that full disk, unsupported filenames, and permission failures leave deliveries pending. Output files on the server and pending records currently require operator-managed retention.
 - Stop or restart the task using `Stop-ScheduledTask` or `Start-ScheduledTask` with `-TaskName WiCi-ComfyUI-AutoSave`. To inspect errors, stop the task, wait for the receiver to exit, and run `node .\receiver.cjs` in the transfer directory. Credentials are read from the user profile.
-- To remove, stop and unregister this task only. Disable the extension and remove its environment settings and whitelist entry after all transfers finish. Restart ComfyUI when idle. Preserve user outputs and workflows. The separate SSH tunnel and Infer installation are unchanged.
-- With Pillow and aiohttp installed, run `python -B -m unittest discover -s tests` and `node --test --test-concurrency=1 tests/receiver.test.cjs tests/workflows.test.cjs tests/upload.test.mjs tests/preview.test.mjs` from the package root.
+- To remove, stop and unregister this task only. Disable the extension and remove its environment settings and whitelist entry after all transfers finish. Restart ComfyUI when idle. Preserve user outputs and workflows. The SSH tunnel remains on 28189. Restore the previous local forward or update the Infer profile before opening a direct Box editor.
+- With Pillow and aiohttp installed, run `python -B -m unittest discover -s tests` and `node --test --test-concurrency=1 tests/receiver.test.cjs tests/workflows.test.cjs tests/upload.test.mjs` from the package root.
