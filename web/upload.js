@@ -10,8 +10,8 @@ async function send(path, method, body) {
     signal: AbortSignal.timeout(60000),
   });
   if (!response.ok) {
-    const error = new Error(response.status === 400 ? "Check image type or contents" : "Upload failed (" + response.status + ")");
-    error.permanent = response.status < 500 && response.status !== 409;
+    const error = new Error(response.status === 507 ? "Box storage is low. Free space and retry" : response.status === 400 ? "Check image type or contents" : "Upload failed (" + response.status + ")");
+    error.permanent = response.status === 507 || (response.status < 500 && response.status !== 409);
     throw error;
   }
   return response.json();

@@ -1,6 +1,6 @@
 # WiCi Transfer for ComfyUI
 
-This development package connects one dedicated ComfyUI instance to one Windows user over a pinned SSH tunnel. The Windows receiver runs the loopback editor proxy used by Infer and pulls completed outputs.
+For Windows Infer with shared image and video bridges, follow the [paired deployment guide](deploy/paired-windows.md). It covers the device-specific editor, automatic startup, task isolation, native uploads, output folders and cleanup. The paired runtime uses a per-client storage policy with free-space checks, receipts and recovery for new job-scoped PNGs. Deploy the matching Box editor and Infer receiver together. The standalone instructions below describe the older dedicated single-user configuration.
 
 ## Use native workflows
 
@@ -35,7 +35,7 @@ Browser upload requests use the same-origin loopback editor. Anyone with access 
 - Find completed files in the Windows `output` directory beside the `transfer` directory. Subfolders are flattened. Different files with a matching name use a transfer ID suffix. An existing file with the same name and SHA-256 is reused.
 - Windows checks the queue every three seconds while connected. Closing the browser or Infer does not stop the receiver. The user must be signed in for the receiver to run.
 
-## Private deployment
+## Legacy private deployment
 
 1. Use Python 3.11+ and a ComfyUI server bound to loopback. Copy all root Python files and the entire `web` folder into `custom_nodes/ComfyUI-WiCi-Transfer`. On an instance using `--disable-all-custom-nodes`, add `--whitelist-custom-nodes ComfyUI-WiCi-Transfer`. Keep other launch options in place. The extension uses ComfyUI's existing aiohttp and Pillow installations.
 2. Set `WICI_TRANSFER_STATE` to a private directory outside ComfyUI's web, input, output, and user directories. Put a unique cryptographically random 32-byte secret encoded as 64 lowercase hexadecimal characters in `receiver.key` there. Deliver the same file over an authenticated private connection to `%LOCALAPPDATA%\WiCi Infer\ComfyTransfer\receiver.key` in the Windows account. Keep both copies private and outside source control. Use a different secret for every pairing.
@@ -57,4 +57,4 @@ For Infer's optional device check, set `WICI_TRANSFER_INSTANCE` to a different, 
 - The receiver downloads to a private staging filename in the destination directory. After interruption it requests the remaining byte range. It checks length and SHA-256, publishes the completed file with an NTFS hard link, removes the staging name and then acknowledges. Be aware that full disk, unsupported filenames, and permission failures leave deliveries pending. Output files on the server and pending records currently require operator-managed retention.
 - Stop or restart the task using `Stop-ScheduledTask` or `Start-ScheduledTask` with `-TaskName WiCi-ComfyUI-AutoSave`. To inspect errors, stop the task, wait for the receiver to exit, and run `node .\receiver.cjs` in the transfer directory. Credentials are read from the user profile.
 - To remove, stop and unregister this task only. Disable the extension and remove its environment settings and whitelist entry after all transfers finish. Restart ComfyUI when idle. Preserve user outputs and workflows. The SSH tunnel remains on 28189. Restore the previous local forward or update the Infer profile before opening a direct Box editor.
-- With Pillow and aiohttp installed, run `python -B -m unittest discover -s tests` and `node --test --test-concurrency=1 tests/receiver.test.cjs tests/workflows.test.cjs tests/upload.test.mjs` from the package root.
+- With Pillow and aiohttp installed, run `python -B -m unittest discover -s tests` and `node --test --test-concurrency=1 tests/*.cjs tests/*.mjs` from the package root.

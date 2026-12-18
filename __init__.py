@@ -11,8 +11,9 @@ from aiohttp import web
 import folder_paths
 from nodes import LoadImage, SaveImage
 from server import PromptServer
-from .outbox import Outbox
+from .outbox import Outbox, tag_editor, editor_jobs
 from .uploads import image_path, stored_images, Uploads
+from .retention import Storage
 from .upload_api import authorize as authorize_browser, install_uploads
 
 WEB_DIRECTORY = "./web"
@@ -54,13 +55,22 @@ NODE_CLASS_MAPPINGS = {"WiCiSaveImage": WiCiSaveImage, "WiCiLoadImage": WiCiLoad
 NODE_DISPLAY_NAME_MAPPINGS = {"WiCiSaveImage": "WiCi Save to Windows", "WiCiLoadImage": "WiCi Load Image"}
 
 
-def install(server, state):
+def install(server, state, owner=None):
     secret = (state / "receiver.key").read_text(encoding="ascii").strip()
     if len(secret) != 64:
         raise ValueError("Invalid WiCi receiver key")
-    queue = Outbox(folder_paths.get_output_directory(), state / "outbox.sqlite3")
+    queue = Outbox(folder_paths.get_output_directory(), state / "outbox.sqlite3", owner=owner)
+    scoped = os.getenv("WICI_SCOPED_DELIVERY") == "1"
+    if scoped and not owner:
+        server.add_on_prompt_handler(lambda data: tag_editor(data, secret))
     all_outputs = os.getenv("WICI_TRANSFER_ALL") == "1"
-    install_uploads(server.routes, Uploads(folder_paths.get_input_directory(), state), secret)
+    inputs = Path(folder_paths.get_input_directory())
+    if owner:
+        inputs = inputs / 'clients' / owner
+        inputs.mkdir(parents=True, exist_ok=True)
+    uploads = Uploads(inputs, state)
+    storage = Storage(state, queue, uploads, server.prompt_queue)
+    install_uploads(server.routes, uploads, secret, storage)
 
     # Prove pairing to the Windows library without sending it a receiver key.
     # Only the public challenge crosses this boundary, never the local graph.
@@ -84,8 +94,16 @@ def install(server, state):
     async def monitor():
         while True:
             try:
+                gate = state.parents[2] / '.maintenance' if owner else None
+                token = gate.read_text() if gate and gate.is_file() else ''
+                idle = not server.prompt_queue.get_tasks_remaining()
                 histories = server.prompt_queue.get_history()
-                await asyncio.to_thread(queue.collect, histories, all_outputs)
+                if owner:
+                    histories = {job: entry for job, entry in histories.items()
+                                 if entry['prompt'][3].get('wici_owner') == owner}
+                elif scoped:
+                    histories = dict(editor_jobs(histories))
+                await storage.poll(histories, bool(owner) or scoped or all_outputs, token, idle)
             except Exception:
                 logging.exception("WiCi output collector failed")
             await asyncio.sleep(2)
@@ -98,10 +116,18 @@ def install(server, state):
             await task
 
     server.app.cleanup_ctx.append(lifecycle)
+    if not owner and scoped:
+        @web.middleware
+        async def capacity(request, handler):
+            if request.method == 'POST' and request.path in ('/prompt', '/api/prompt'):
+                async with storage.admit():
+                    return await handler(request)
+            return await handler(request)
+        server.app.middlewares.append(capacity)
 
     # Public, operator-assigned routing marker. The pinned SSH tunnel authenticates
     # the peer. This value never authorizes a download or exposes a pairing secret.
-    marker = os.getenv("WICI_TRANSFER_INSTANCE", "")
+    marker = (state / 'instance').read_text().strip() if owner else os.getenv("WICI_TRANSFER_INSTANCE", "")
     if re.fullmatch("[a-f0-9]{32}", marker):
         @server.routes.get("/wici/transfer/instance")
         async def instance(request):
@@ -111,6 +137,20 @@ def install(server, state):
         value = request.headers.get("Authorization", "")
         if not value.isascii() or not hmac.compare_digest(value, "Bearer " + secret):
             raise web.HTTPUnauthorized()
+
+    @server.routes.post("/wici/transfer/retained/{key}")
+    async def retained(request):
+        authorize(request)
+        if not re.fullmatch("[a-f0-9]{64}", request.match_info["key"]):
+            raise web.HTTPBadRequest()
+        await asyncio.to_thread(uploads.retained, request.match_info["key"])
+        return web.Response(status=204)
+
+    @server.routes.get("/wici/transfer/storage")
+    async def status(request):
+        authorize(request)
+        return web.json_response(await asyncio.to_thread(storage.status),
+                                 headers={"Cache-Control": "no-store"})
 
     @server.routes.get("/wici/transfer/pending")
     async def pending(request):
@@ -135,8 +175,13 @@ def install(server, state):
         ok = await asyncio.to_thread(queue.acknowledge, request.match_info["key"], request.match_info["sha"])
         return web.Response(status=204 if ok else 409)
 
+    return storage
 
-if os.getenv("WICI_TRANSFER_STATE"):
+
+if os.getenv("WICI_ISOLATED_EDITOR") == "1":
+    from .box_editor import attach
+    attach(PromptServer.instance, Path(os.environ["WICI_TRANSFER_STATE"]), install)
+elif os.getenv("WICI_TRANSFER_STATE"):
     install(PromptServer.instance, Path(os.environ["WICI_TRANSFER_STATE"]))
 else:
     logging.warning("WiCi Transfer has no receiver configured. Images stay on this server.")
