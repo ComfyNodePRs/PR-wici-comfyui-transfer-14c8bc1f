@@ -22,6 +22,9 @@ class CoverageTest(unittest.TestCase):
         self.assertIn("80.00% (4/5)", summary)
         self.assertFalse(self.result_for(changed, "BRDA:1,0,1,0")[1])
 
+        changed["b.js"].add(2)
+        self.assertFalse(self.result_for(changed, "DA:2,0")[1])
+
     def test_no_measurable_changes(self):
         summary, passed = self.result_for({})
         self.assertTrue(passed)

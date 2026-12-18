@@ -18,14 +18,14 @@ jobs:
     outputs:
       report: ${{ steps.report.outputs.summary }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
         with:
           fetch-depth: 0
           persist-credentials: false
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v6
         with:
           node-version: '24.14.0'
       - run: python -m pip install coverage==7.18.0 Pillow==13.0.0 aiohttp==3.14.5
@@ -61,7 +61,7 @@ jobs:
       pull-requests: write
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/github-script@v7
+      - uses: actions/github-script@v8
         env:
           REPORT: ${{ needs.coverage.outputs.report }}
         with:
