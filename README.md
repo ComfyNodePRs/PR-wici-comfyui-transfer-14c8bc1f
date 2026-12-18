@@ -58,3 +58,11 @@ For Infer's optional device check, set `WICI_TRANSFER_INSTANCE` to a different, 
 - Stop or restart the task using `Stop-ScheduledTask` or `Start-ScheduledTask` with `-TaskName WiCi-ComfyUI-AutoSave`. To inspect errors, stop the task, wait for the receiver to exit, and run `node .\receiver.cjs` in the transfer directory. Credentials are read from the user profile.
 - To remove, stop and unregister this task only. Disable the extension and remove its environment settings and whitelist entry after all transfers finish. Restart ComfyUI when idle. Preserve user outputs and workflows. The SSH tunnel remains on 28189. Restore the previous local forward or update the Infer profile before opening a direct Box editor.
 - With Pillow and aiohttp installed, run `python -B -m unittest discover -s tests` and `node --test --test-concurrency=1 tests/*.cjs tests/*.mjs` from the package root.
+
+## Pull request coverage
+
+PRs targeting `main` or `dev` run the Python and JavaScript tests. The **PR coverage (lines and branches)** check requires at least 80% of changed lines and 80% of changed branches independently. Only `main` requires this check for merging.
+
+The report sums hit and total counts across coverage.py and c8 before calculating percentages. It compares the tested merge commit to the PR base and counts branches whose source line changed. A metric without measurable changes is marked N/A and passes. Full-project totals are informational. Tests, CI helpers and the PowerShell installer are outside the coverage scope.
+
+See the Actions job summary or the updated bot comment on the PR. Fork and Dependabot PRs use the summary only.
