@@ -185,7 +185,7 @@ async function main() {
     });
     if (!response.ok) {
       await response.body?.cancel();
-      throw Error('Transfer HTTP ' + response.status);
+      throw Object.assign(Error('Transfer HTTP ' + response.status), {status: response.status});
     }
     return response;
   }

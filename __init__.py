@@ -5,7 +5,6 @@ import hmac
 import logging
 import os
 import re
-import time
 from pathlib import Path
 
 from aiohttp import web
@@ -14,6 +13,7 @@ from nodes import LoadImage, SaveImage
 from server import PromptServer
 from .outbox import Outbox, tag_editor, editor_jobs
 from .uploads import image_path, stored_images, Uploads
+from .retention import Storage
 from .upload_api import authorize as authorize_browser, install_uploads
 
 WEB_DIRECTORY = "./web"
@@ -69,7 +69,8 @@ def install(server, state, owner=None):
         inputs = inputs / 'clients' / owner
         inputs.mkdir(parents=True, exist_ok=True)
     uploads = Uploads(inputs, state)
-    install_uploads(server.routes, uploads, secret)
+    storage = Storage(state, queue, uploads, server.prompt_queue)
+    install_uploads(server.routes, uploads, secret, storage)
 
     # Prove pairing to the Windows library without sending it a receiver key.
     # Only the public challenge crosses this boundary, never the local graph.
@@ -91,24 +92,18 @@ def install(server, state, owner=None):
         return web.json_response({"proof": proof}, headers={"Cache-Control": "no-store"})
 
     async def monitor():
-        next_cleanup = 0
         while True:
             try:
                 gate = state.parents[2] / '.maintenance' if owner else None
                 token = gate.read_text() if gate and gate.is_file() else ''
+                idle = not server.prompt_queue.get_tasks_remaining()
                 histories = server.prompt_queue.get_history()
                 if owner:
                     histories = {job: entry for job, entry in histories.items()
                                  if entry['prompt'][3].get('wici_owner') == owner}
                 elif scoped:
                     histories = dict(editor_jobs(histories))
-                await asyncio.to_thread(queue.collect, histories, bool(owner) or scoped or all_outputs)
-                if token and not server.prompt_queue.get_tasks_remaining():
-                    (state / 'drained').write_text(token)
-                if (owner or scoped) and time.time() >= next_cleanup and not server.prompt_queue.get_tasks_remaining():
-                    await asyncio.to_thread(queue.expire, int(time.time()))
-                    await asyncio.to_thread(uploads.expire, time.time())
-                    next_cleanup = time.time() + 600
+                await storage.poll(histories, bool(owner) or scoped or all_outputs, token, idle)
             except Exception:
                 logging.exception("WiCi output collector failed")
             await asyncio.sleep(2)
@@ -121,6 +116,14 @@ def install(server, state, owner=None):
             await task
 
     server.app.cleanup_ctx.append(lifecycle)
+    if not owner and scoped:
+        @web.middleware
+        async def capacity(request, handler):
+            if request.method == 'POST' and request.path in ('/prompt', '/api/prompt'):
+                async with storage.admit():
+                    return await handler(request)
+            return await handler(request)
+        server.app.middlewares.append(capacity)
 
     # Public, operator-assigned routing marker. The pinned SSH tunnel authenticates
     # the peer. This value never authorizes a download or exposes a pairing secret.
@@ -142,6 +145,12 @@ def install(server, state, owner=None):
             raise web.HTTPBadRequest()
         await asyncio.to_thread(uploads.retained, request.match_info["key"])
         return web.Response(status=204)
+
+    @server.routes.get("/wici/transfer/storage")
+    async def status(request):
+        authorize(request)
+        return web.json_response(await asyncio.to_thread(storage.status),
+                                 headers={"Cache-Control": "no-store"})
 
     @server.routes.get("/wici/transfer/pending")
     async def pending(request):
@@ -165,6 +174,8 @@ def install(server, state, owner=None):
         authorize(request)
         ok = await asyncio.to_thread(queue.acknowledge, request.match_info["key"], request.match_info["sha"])
         return web.Response(status=204 if ok else 409)
+
+    return storage
 
 
 if os.getenv("WICI_ISOLATED_EDITOR") == "1":

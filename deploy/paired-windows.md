@@ -37,5 +37,41 @@ The Windows library is shared across paired devices on this account. Migration r
 - Use Open ComfyUI in Connected Apps. Verify Ctrl+S and Save As under `workflows`. Keep the automatic backups in `workflows\.history`. Refresh an existing tab after changing devices.
 - Native single image uploads through the proxy are limited to a 64 MiB multipart request. WiCi Load Image supports resumable uploads up to 512 MiB. Both use the exact original name plus size and chunk hashes. The local copy lives under `input/<id>`. A prompt restores referenced managed images from this directory before submission. Older filename-only references need one import to acquire an identity.
 - The Box assigns a fresh prompt ID and binds it to the authenticated workspace. Untagged bridge tasks and unsigned vendor requests do not enter the delivery queue. The signed-in receiver verifies SHA-256 before acknowledging each original in `output/images`, `output/videos` or `output/audio`. Wait for Connected after a retry. Closing Infer or the browser does not end the receiver.
-- The idle collector can expire unchanged files under the private `wici-client/<owner>` output prefix 24 hours after acknowledgement. Other node output paths stay intact. Only locally retained managed inputs are eligible for cleanup after seven days of inactivity. Partial uploads expire after 24 hours. Pending results are never expired by this policy. Monitor disk space. Pending metadata survives a restart once indexed. Clearing ComfyUI history before indexing can lose a delivery.
+- The idle collector can expire unchanged files under the private `wici-client/<owner>` output prefix 24 hours after acknowledgement. Other node output paths stay intact. Only locally retained managed inputs are eligible for cleanup after seven days of inactivity. Partial uploads expire after 24 hours. Pending results are never expired by this policy. The collector also recovers complete PNGs in private job directories after a restart. See the policy below.
 - To roll back, wait for pending receipts, stop and unregister only `WiCi-ComfyUI-AutoSave-<scope>`, then restore the previous idle user service and its original transfer state. Preserve local data, pairing material and outstanding Box files. Never enable all-output delivery on a shared instance.
+
+## Paired storage policy
+
+Install the matching Box package and Infer receiver. The Box editor adds
+a job UUID below each private output prefix. While idle, Transfer scans these
+directories at startup, about once a minute and before maintenance. It can
+recover complete PNGs after a crash between file creation and registration.
+It leaves damaged or unsupported media in place for investigation and
+withholds the maintenance acknowledgement. Keep the originals when repairing
+a workspace. Legacy paths and arbitrary node outputs require manual review.
+
+The operator can add a private UTF-8 `retention.json` beside a client's
+`receiver.key` and restart the idle editor. Omitted fields use these defaults.
+
+```json
+{"reserveMiB":2048,"quotaMiB":0,"outputHours":24,"inputHours":168,"partialHours":24,"offlineHours":72}
+```
+
+Hours must be integers from 1 to 8760. MiB values must be positive integers
+up to 1073741824, except that zero disables the optional quota. Invalid fields
+stop initialization. Check the file before restarting.
+
+The editor checks free space and logical usage before accepting work and
+upload data. A job already running may exceed the limit. Under pressure an
+idle workspace may reclaim verified, unchanged outputs before their normal
+expiry. If space is still insufficient, new submissions fail with HTTP 507.
+Reconnect the receiver or free disk space before retrying. Cleanup runs
+about every ten idle minutes and processes expired outputs in batches.
+The offline threshold triggers a warning, never deletion of pending results.
+
+Infer reads `GET /wici/client/storage` from the paired loopback receiver.
+The snapshot reports input, output and staging bytes, free disk space, policy,
+pending counts, age and recovery warnings. It contains no paths or prompts.
+Only the receiver may acknowledge delivery. Compare the saved files and the
+pending count before maintenance. A stopped installation without a verified
+clean stop needs to start and complete collection before destructive changes.

@@ -1,5 +1,6 @@
 """Local browser uploads and authenticated receiver access are separate."""
 import asyncio
+from contextlib import nullcontext
 import hmac
 import json
 import re
@@ -21,7 +22,7 @@ def authorize(request, secret):
         raise web.HTTPForbidden()
 
 
-def install_uploads(routes, store, secret):
+def install_uploads(routes, store, secret, storage=None):
     gate = asyncio.Semaphore(2)
 
     async def handle(request, begin):
@@ -29,7 +30,8 @@ def install_uploads(routes, store, secret):
         limit = 65536 if begin else CHUNK
         if request.content_length is None or not 0 < request.content_length <= limit or request.headers.get("Content-Encoding"):
             raise web.HTTPBadRequest()
-        async with gate:
+        guard = storage.admit(0 if begin else request.content_length) if storage else nullcontext()
+        async with gate, guard:
             try:
                 if begin:
                     meta = json.loads(await request.read())

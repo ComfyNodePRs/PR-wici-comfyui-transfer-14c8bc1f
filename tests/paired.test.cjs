@@ -95,3 +95,16 @@ test('only one native launch can reserve a window and active editor sockets bloc
   t.after(() => socket.destroy());
   assert.equal(await reserve(), 'existing');
 });
+
+test('browser cannot acknowledge a delivery or assert a local copy via the receiver', async t => {
+  const {editor} = require('../windows/proxy.cjs');
+  const server = editor(tmpdir(), 'key', 1, {});
+  server.listen(0, '127.0.0.1');
+  await require('node:events').once(server, 'listening');
+  t.after(() => server.close());
+  const origin = 'http://127.0.0.1:' + server.address().port;
+  for (const route of ['ack/one/two', 'retained/key', 'pending', 'file/id', 'storage']) {
+    const result = await fetch(origin + '/wici/transfer/' + route, {method: 'POST'});
+    assert.equal(result.status, 403);
+  }
+});

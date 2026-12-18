@@ -122,8 +122,13 @@ function editor(root, secret, port = TUNNEL, client) {
       if (dir !== current) { run = library(dir); current = dir; }
       const input = path.join(dir, '..', 'input');
       const endpoint = req.url.split('?')[0].replace(/^\/api\//,'/');
-      if (client && req.method === 'GET' && ['/wici/client/models','/system_stats','/wici/transfer/instance'].includes(endpoint)) {
+      if (client && req.method === 'GET' && ['/wici/client/storage','/wici/client/models','/system_stats','/wici/transfer/instance'].includes(endpoint)) {
         if (!await paired(port, secret)) return send(503);
+        if (endpoint === '/wici/client/storage') {
+          const r = await get('/wici/transfer/storage');
+          if (!r.ok) {await r.body?.cancel(); return send(r.status);}
+          return send(200, await r.json());
+        }
         if (endpoint === '/wici/client/models') {
           const lists = await Promise.all(['diffusers','checkpoints','diffusion_models','upscale_models'].map(async kind => {
             const r = await get('/models/' + kind);
@@ -176,6 +181,10 @@ function editor(root, secret, port = TUNNEL, client) {
         }
         return send(200,state);
       }
+      // Receipt and retention mutations belong only to the receiver.
+      if (client && decodeURIComponent(endpoint).replace(/^\/api\//, '/').startsWith('/wici/transfer/')) {
+        return send(403);
+      }
       const op = route(req.url, req.method);
       if (!op) return forward(req, res, port, client && secret);
       if (req.headers['sec-fetch-site'] !== 'same-origin' ||
@@ -195,6 +204,8 @@ function editor(root, secret, port = TUNNEL, client) {
       const result = await run(op);
       send(result === undefined ? 204 : 200, result);
     } catch (e) {
+      if (e.status === 507) return send(507, {error: {type:'storage_full',
+        message:'Box storage is low. Reconnect Windows to save pending results or free space on the Box.'},node_errors:{}});
       if (client) console.error('Editor error',e.code || e.name);
       const status = e.status || (e.code === 'ENOENT' ? 404 : e.code === 'EEXIST' ? 409 :
         e instanceof SyntaxError || e instanceof URIError ? 400 : 500);
