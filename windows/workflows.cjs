@@ -1,7 +1,7 @@
 'use strict';
 // Store the native ComfyUI workflows namespace on the paired Windows account.
 const fs = require('node:fs/promises');
-const {join} = require('node:path');
+const {dirname, join} = require('node:path');
 const {randomBytes} = require('node:crypto');
 
 const LIMIT = 16 * 1024 * 1024;
@@ -44,10 +44,43 @@ function parse(bytes, path) {
        !data.nodes.every(n => n && typeof n.type === 'string' && n.id != null)))) fail(400, 'Invalid workflow');
   return data;
 }
+// An exclusive publish may stop between link and unlink. Only the exact
+// two-name pair in this directory is recoverable. Never follow a symlink
+// or infer identity from contents or rounded (64-bit NTFS) file numbers.
+async function recoverLink(file) {
+  const stat = path => fs.lstat(path, {bigint:true});
+  const original = await stat(file);
+  const samePair = meta => meta.isFile() && meta.nlink === 2n &&
+    meta.dev === original.dev && meta.ino === original.ino;
+  if (!original.ino || !samePair(original)) fail(403, 'Unsafe file');
+  const dir = dirname(file);
+  for (const name of await fs.readdir(dir)) {
+    if (!/^\.wici-[0-9a-f]{32}\.tmp$/.test(name)) continue;
+    const tmp = join(dir, name);
+    const candidate = await stat(tmp).catch(e => { if (e.code !== 'ENOENT') throw e; });
+    if (!candidate || !samePair(candidate)) continue;
+    if (!samePair(await stat(file))) fail(403, 'Unsafe file');
+    try {
+      await fs.unlink(tmp);
+    } catch {
+      // Leave this entry blocked for a later retry without hiding other workflows.
+      fail(503, 'Workflow cleanup pending');
+    }
+    const result = await stat(file);
+    if (!result.isFile() || result.dev !== original.dev || result.ino !== original.ino ||
+        result.nlink !== 1n) fail(403, 'Unsafe file');
+    return;
+  }
+  fail(403, 'Unsafe file');
+}
 async function read(root, path) {
   await folder(root, parts(path), false);
   const file = join(root, path);
-  const meta = await fs.lstat(file);
+  let meta = await fs.lstat(file);
+  if (meta.isFile() && meta.nlink === 2 && meta.size <= LIMIT) {
+    await recoverLink(file);
+    meta = await fs.lstat(file);
+  }
   if (!meta.isFile() || meta.isSymbolicLink() || meta.nlink !== 1 || meta.size > LIMIT) fail(403, 'Unsafe file');
   const bytes = await fs.readFile(file);
   const data = parse(bytes, path);
@@ -64,11 +97,15 @@ async function publish(dir, name, contents, replace) {
     } finally {
       await file.close();
     }
-    if (replace) await fs.rename(tmp, target);
-    else await fs.link(tmp, target);
-  } finally {
+    if (replace) return await fs.rename(tmp, target);
+    await fs.link(tmp, target);
+  } catch (error) {
     await fs.unlink(tmp).catch(() => {});
+    throw error;
   }
+  // A second link would make the destination unreadable. Report failure
+  // and keep any move source until a later read can finish the cleanup.
+  await fs.unlink(tmp);
 }
 
 async function list(root, path, query, v2) {
@@ -135,7 +172,8 @@ function library(root) {
       if (e.code !== 'ENOENT') throw e;
     });
     // A case-only rename on NTFS refers to the very same file.
-    if (source && previous && process.platform === 'win32' && path.toLowerCase() === to.toLowerCase()) {
+    const caseOnly = source && previous && process.platform === 'win32' && path.toLowerCase() === to.toLowerCase();
+    if (caseOnly) {
       await fs.rename(join(root, path), join(root, to));
     } else {
       if (previous && query.get('overwrite') === 'false') fail(409, 'File already exists');
@@ -146,13 +184,16 @@ function library(root) {
         }
         await publish(dir, target.split('/').pop(), bytes, !!previous);
       }
-      if (source && path !== to) {
-        await unchanged(source);
-        await fs.unlink(join(root, path));
-      }
+    }
+    // Even the short response must prove the target is readable and exact.
+    const verified = await read(root, target);
+    if (!verified.bytes.equals(bytes)) fail(409, 'Workflow changed');
+    if (source && path !== to && !caseOnly) {
+      await unchanged(source);
+      await fs.unlink(join(root, path));
     }
     const saved = 'workflows/' + target;
-    return query.get('full_info') === 'true' ? {...(await read(root, target)).info, path: saved} : saved;
+    return query.get('full_info') === 'true' ? {...verified.info, path: saved} : saved;
   }
   let tail = Promise.resolve();
   return input => {
