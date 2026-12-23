@@ -79,6 +79,25 @@ async function checkWorkspace(root, workspaceId) {
     throw Error('Locate the original ComfyUI workspace');
 }
 
+// A stale tab keeps its origin even after the receiver exits. Never reuse
+// that origin for a different pairing, including OS-assigned fallback ports.
+async function claimOrigin(config, port, scope, instance) {
+  if (!Number.isInteger(port) || port < 1024 || port > 65535 || port === 8188 ||
+      !/^[a-f0-9]{16,64}$/.test(scope) || !/^[a-f0-9]{32}$/.test(instance)) return false;
+  const folder = path.join(config, 'editor-origins');
+  await mkdir(folder, {recursive:true});
+  if (!(await lstat(folder)).isDirectory()) throw Error('Invalid origin store');
+  const marker = path.join(folder, String(port));
+  const owner = createHash('sha256').update(scope + ':' + instance).digest('hex');
+  try {
+    await fs.promises.writeFile(marker, owner, {flag:'wx',mode:0o600});
+    return true;
+  } catch (e) {
+    if (e.code !== 'EEXIST') throw e;
+    return (await lstat(marker)).isFile() && (await readFile(marker,'utf8')) === owner;
+  }
+}
+
 async function main() {
   const scope = process.argv[2] || '';
   if (scope && !/^[a-f0-9]{16,64}$/.test(scope)) throw Error('Invalid device scope');
@@ -170,10 +189,23 @@ async function main() {
     files.once('error',reject);
     files.listen(p,'127.0.0.1',() => {files.off('error',reject); resolve();});
   });
-  try { await listen(profile?.port ?? PORT); }
-  catch (e) {
-    if (e.code !== 'EADDRINUSE' || !profile) throw e;
-    await listen(0);
+  if (!profile) await listen(PORT);
+  else {
+    let selected;
+    for (let i = 0; i < 32; i++) {
+      const p = i ? require('node:crypto').randomInt(49152,65536) : profile.port;
+      if (p === TUNNEL || !await claimOrigin(config,p,scope,profile.instance)) continue;
+      try {
+        await listen(p);
+        selected = p;
+        break;
+      } catch (e) {
+        if (e.code !== 'EADDRINUSE') throw e;
+      }
+    }
+    if (!selected) throw Error('No private editor port available');
+  }
+  if (profile && files.address().port !== profile.port) {
     profile.port = files.address().port;
     await fs.promises.writeFile(prefix+'.json.new',JSON.stringify(profile),{flag:'wx'});
     await fs.promises.rename(prefix+'.json.new',prefix+'.json');
@@ -222,5 +254,5 @@ async function main() {
     }
   }
 }
-module.exports = {receive, filename, checkWorkspace};
+module.exports = {receive, filename, checkWorkspace, claimOrigin};
 if (require.main === module) main().catch(error => {console.error(error.message); process.exit(1);});

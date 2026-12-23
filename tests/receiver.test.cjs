@@ -6,6 +6,19 @@ const {join} = require('node:path');
 const {tmpdir} = require('node:os');
 const {receive, filename} = require('../windows/receiver.cjs');
 
+test('an editor port stays with its original pairing after reconnect and re-pair', async t => {
+  const {claimOrigin} = require('../windows/receiver.cjs');
+  const dir = await fs.mkdtemp(join(tmpdir(), 'wici-origin-'));
+  t.after(() => fs.rm(dir,{recursive:true,force:true}));
+  const a = 'a'.repeat(64), b = 'b'.repeat(64), pairing = '1'.repeat(32);
+  assert.equal(await claimOrigin(dir,8189,a,pairing),true);
+  assert.equal(await claimOrigin(dir,8189,a,pairing),true);
+  assert.equal(await claimOrigin(dir,8189,b,pairing),false);
+  assert.equal(await claimOrigin(dir,8189,a,'2'.repeat(32)),false);
+  const claims = await Promise.all([a,b].map(id => claimOrigin(dir,51341,id,pairing)));
+  assert.equal(claims.filter(Boolean).length,1);
+});
+
 const data = Buffer.from('complete original');
 const entry = {id: 'a'.repeat(64), name: 'panda.png', size: data.length,
   sha256: createHash('sha256').update(data).digest('hex')};
