@@ -107,6 +107,10 @@ function editor(root, secret, port = TUNNEL, client) {
       res.end(JSON.stringify(value));
     };
     if (!allowed(req)) return send(403);
+    // No cross-site subresources, persistent service workers, or ambient
+    // form submissions to an authenticated extension route.
+    if (client && (req.headers['service-worker'] ||
+        ['cross-site','same-site'].includes(req.headers['sec-fetch-site']))) return send(403);
     // A single native launch reservation spans both Infer views and the
     // delay before the browser establishes its editor WebSocket.
     if (client && req.url === '/wici/client/open-if-closed') {
@@ -122,6 +126,8 @@ function editor(root, secret, port = TUNNEL, client) {
       if (dir !== current) { run = library(dir); current = dir; }
       const input = path.join(dir, '..', 'input');
       const endpoint = req.url.split('?')[0].replace(/^\/api\//,'/');
+      if (client && !['GET','HEAD'].includes(req.method) &&
+          (!req.headers.origin || req.headers['sec-fetch-site'] !== 'same-origin')) return send(403);
       if (client && req.method === 'GET' && ['/wici/client/storage','/wici/client/models','/system_stats','/wici/transfer/instance'].includes(endpoint)) {
         if (!await paired(port, secret)) return send(503);
         if (endpoint === '/wici/client/storage') {

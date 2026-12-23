@@ -75,3 +75,16 @@ pending counts, age and recovery warnings. It contains no paths or prompts.
 Only the receiver may acknowledge delivery. Compare the saved files and the
 pending count before maintenance. A stopped installation without a verified
 clean stop needs to start and complete collection before destructive changes.
+
+### Private editor origins
+
+Each Windows receiver reserves its editor port for the device scope and pairing
+ID. Reservations in the profile's `editor-origins` directory contain a digest,
+never a receiver key. Reconnecting can reuse the port. A new pairing or a port
+conflict causes the receiver to save a different port in the selected profile.
+Read that profile when opening the editor. Keep old reservations so tabs left
+open across a device change cannot acquire another pairing.
+
+Node scripts run in this editor's browser origin. Install only trusted extensions.
+Cross-site browser subrequests and service worker registrations are rejected.
+Workflows and downloaded assets still belong to the Windows user's library.

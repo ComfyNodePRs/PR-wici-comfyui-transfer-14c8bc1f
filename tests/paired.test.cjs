@@ -108,3 +108,17 @@ test('browser cannot acknowledge a delivery or assert a local copy via the recei
     assert.equal(result.status, 403);
   }
 });
+
+test('a paired proxy rejects foreign browser contexts before contacting the tunnel', async t => {
+  const {editor} = require('../windows/proxy.cjs');
+  const server = editor('/unused','a'.repeat(64),1,{});
+  await new Promise(resolve => server.listen(0,'127.0.0.1',resolve));
+  t.after(() => server.close());
+  const url = 'http://127.0.0.1:' + server.address().port + '/custom_nodes';
+  for (const h of [{'Sec-Fetch-Site':'same-site'}, {'Sec-Fetch-Site':'cross-site'},
+                    {'Service-Worker':'script'}]) {
+    const reply = await fetch(url,{headers:h});
+    assert.equal(reply.status,403);
+  }
+  assert.equal((await fetch(url,{method:'POST'})).status,403);
+});
