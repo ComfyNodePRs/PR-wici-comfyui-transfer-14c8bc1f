@@ -82,6 +82,8 @@ class Uploads:
             if directory.is_symlink():
                 raise ValueError("Unsafe upload directory")
         self.lock = threading.Lock()
+        self.partial_hours = 24
+        self.input_hours = 168
 
     def _target(self, key, name):
         target = self.folder / key / name
@@ -90,11 +92,40 @@ class Uploads:
         return target
 
     def _cleanup(self):
-        cutoff = time.time() - 24 * 3600
+        cutoff = time.time() - self.partial_hours * 3600
         for file in self.stage.iterdir():
             if (HEX.fullmatch(file.stem) and file.suffix in (".json", ".part") and
                     file.lstat().st_mtime < cutoff):
                 file.unlink()
+
+    def retained(self, key):
+        if not HEX.fullmatch(key):
+            raise ValueError("Invalid upload ID")
+        with self.lock:
+            (self.stage / (key + ".local")).touch()
+
+    def expire(self, now):
+        # Never evict a Box-only input. Renew leases on every verified re-use.
+        with self.lock:
+            self._cleanup()
+            for receipt in self.stage.glob("*.local"):
+                if not HEX.fullmatch(receipt.stem) or receipt.lstat().st_mtime > now - self.input_hours * 3600:
+                    continue
+                folder = self.folder / receipt.stem
+                if folder.is_dir() and not folder.is_symlink():
+                    for file in folder.iterdir():
+                        if not valid_name(file.name) or file.is_symlink() or not file.is_file():
+                            continue
+                        with file.open("rb") as stream:
+                            hashes = [hashlib.sha256(b).hexdigest() for b in iter(lambda: stream.read(CHUNK), b"")]
+                        meta = {"name": file.name, "size": file.stat().st_size, "hashes": hashes}
+                        if 0 < meta["size"] <= LIMIT and identity(meta) == receipt.stem:
+                            file.unlink()
+                    try:
+                        folder.rmdir()
+                    except OSError:
+                        pass
+                receipt.unlink(missing_ok=True)
 
     def begin(self, meta):
         key = identity(meta)
